@@ -57,6 +57,9 @@ jobs:
         run: |
           echo "$KEYSTORE_B64" | base64 -d > android/app/upload.jks
           cp native/android/proguard-app.pro android/app/proguard-app.pro
+          # Google Play pide optimizar el codigo: se cambia la regla base que lo apagaba (-dontoptimize) por la que optimiza
+          sed -i "s/proguard-android.txt/proguard-android-optimize.txt/g" android/app/build.gradle
+          grep -n "proguard-android" android/app/build.gradle
           cat >> android/app/build.gradle <<GRADLE
 
           android {
