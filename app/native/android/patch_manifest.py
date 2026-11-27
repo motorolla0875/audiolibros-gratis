@@ -17,5 +17,8 @@ if 'LocalNotificationRestoreReceiver' not in s:
     s = s.replace('<application', '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" tools:node="remove" />\n\n    <application', 1)
 if 'MediaNotificationService' not in s:
     s = s.replace('</application>', '    <service android:name="com.google.android.gms.cast.framework.media.MediaNotificationService" tools:node="remove" />\n    </application>', 1)
+# Google AdMob (anuncios en la versión de Google Play)
+if 'gms.ads.APPLICATION_ID' not in s:
+    s = s.replace('</application>', '    <meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="ca-app-pub-2217401957684585~7863422309" />\n    </application>', 1)
 open(p, "w", encoding="utf-8").write(s)
 print("manifest ok")

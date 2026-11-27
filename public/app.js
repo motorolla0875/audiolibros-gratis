@@ -1071,7 +1071,7 @@ async function vLibro(id){
   const pintar = () => dl.innerHTML = enLista(x) ? ICO.ok : ICO.mas;
   pintar(); dl.onclick = () => { alternarLista(x); pintar(); };
   $("d-play").onclick = () => ult ? continuar(ult) : reproducir(b, b.capitulos, 0);
-  if ($("d-todo")) $("d-todo").onclick = () => { let n = 0; for (const c of b.capitulos) { if (E.desc[pistaUrl(c, true)]) continue; if (!DL.bajar(x, c)) break; n++; } if (n) toast(t("descargando")); };
+  if ($("d-todo")) $("d-todo").onclick = () => conCorte(() => { let n = 0; for (const c of b.capitulos) { if (E.desc[pistaUrl(c, true)]) continue; if (!DL.bajar(x, c)) break; n++; } if (n) toast(t("descargando")); });
   if ($("d-pap")) $("d-pap").onclick = () => abrirAfuera(CONFIG.afiliado.url.replace("{q}", encodeURIComponent(b.titulo + " " + b.autor)));
   conectarFilas(b, b.capitulos, true);
   leerMas();
@@ -1214,7 +1214,7 @@ const DL = {
 function tocarDL(item, p){
   const u = pistaUrl(p, true);
   if (E.desc[u]) confirmar(t("borrarDescarga"), async () => { await DL.borrar(u); DL.refrescar(u); toast(t("borrado")); });
-  else if (!DL.bajando[u]) DL.bajar(item, p);
+  else if (!DL.bajando[u]) conCorte(() => DL.bajar(item, p));   // anuncio antes de descargar
 }
 
 // ================= Premium, créditos y publicidad =================
@@ -1228,25 +1228,63 @@ const PRUEBA_PAGOS = !(NATIVO && PLUG.Purchases);
 const RC_CLAVES = { ios:"appl_gMditIuteGhENUwgxPZyVBKdmyO", android:"goog_djBVZZfozDAvXLrrFyYuGTYwAaf" }, RC_PERMISO = "premium";
 const PAGOS = { listo:false, pkgs:{}, ocupado:false };
 const plataforma = () => { try { return window.Capacitor.getPlatform(); } catch (e) { return "web"; } };
-// Unity Ads: un "Game ID" por tienda y dos lugares de anuncio (video con premio y corte entre clips).
-// En TestFlight y en Android de prueba el plugin pide anuncios de prueba solo.
+// Publicidad: en Android (Google Play) Google AdMob; en iPhone, Unity Ads.
+// Unity: un "Game ID" por tienda y dos lugares de anuncio (video con premio y corte).
 const ANUNCIOS = {
   ios:     { juego:"800396259", premio:"BP_Rewarded_iOS",     corte:"BP_Interstitial_iOS" },
   android: { juego:"800396260", premio:"BP_Rewarded_Android", corte:"BP_Interstitial_Android" }
 };
-const PRUEBA_ANUNCIOS = !(NATIVO && PLUG.UnityAds && ANUNCIOS[plataforma()]);
-const ADS = { listo:false, arrancando:null };
-// Arranca el SDK (en iPhone primero aparece la pregunta de Apple sobre seguimiento). A los Premium no se les pregunta.
+const ADMOB = { corte:"ca-app-pub-2217401957684585/3386276196", premio:"ca-app-pub-2217401957684585/8566129883" };
+const AM = () => NATIVO && plataforma() === "android" && PLUG.AdMob ? PLUG.AdMob : null;
+const UNITY = () => NATIVO && !AM() && PLUG.UnityAds && ANUNCIOS[plataforma()] ? PLUG.UnityAds : null;
+const PRUEBA_ANUNCIOS = !(AM() || UNITY());
+// Entre un anuncio de pantalla completa y el siguiente pasan al menos 3 minutos.
+const PAUSA_CORTE = 3 * 60000;
+const ADS = { listo:false, arrancando:null, corteListo:false, premioListo:false };
+function cargarCorte(){ const M = AM(); if (!M || esPremium()) return; M.prepareInterstitial({ adId:ADMOB.corte }).then(() => { ADS.corteListo = true; }).catch(() => { ADS.corteListo = false; setTimeout(cargarCorte, 45000); }); }
+function cargarPremio(){ const M = AM(); if (!M) return; M.prepareRewardVideoAd({ adId:ADMOB.premio }).then(() => { ADS.premioListo = true; }).catch(() => { ADS.premioListo = false; setTimeout(cargarPremio, 45000); }); }
+// Arranca el SDK (en iPhone primero aparece la pregunta de Apple sobre seguimiento; en Europa, el aviso de consentimiento de Google). A los Premium no se les pregunta.
 function iniciarAnuncios(){
   if (PRUEBA_ANUNCIOS) return Promise.resolve(false);
   if (ADS.listo) return Promise.resolve(true);
   if (ADS.arrancando) return ADS.arrancando;
+  const M = AM();
+  if (M) {
+    ADS.arrancando = (async () => {
+      try { const ci = await M.requestConsentInfo(); if (ci && ci.isConsentFormAvailable && ci.status === "REQUIRED") await M.showConsentForm(); } catch (e) {}
+      await M.initialize({});
+      ADS.listo = true; cargarCorte(); cargarPremio(); return true;
+    })().catch(() => false).finally(() => { ADS.arrancando = null; });
+    return ADS.arrancando;
+  }
   const c = ANUNCIOS[plataforma()];
   ADS.arrancando = PLUG.UnityAds.initialize({ gameId:c.juego })
     .then(() => { ADS.listo = true; PLUG.UnityAds.preload({ placementId:c.premio, rewarded:true }).catch(() => {}); PLUG.UnityAds.preload({ placementId:c.corte }).catch(() => {}); return true; })
     .catch(() => false)
     .finally(() => { ADS.arrancando = null; });
   return ADS.arrancando;
+}
+// AdMob: muestra el anuncio y espera a que se cierre. Devuelve { shown, rewarded }.
+function verAdMob(premio){
+  return new Promise(async ok => {
+    const M = AM(); let dado = false, fin = false; const hs = [];
+    const ev = premio ? { cierre:"onRewardedVideoAdDismissed", fallo:"onRewardedVideoAdFailedToShow" } : { cierre:"interstitialAdDismissed", fallo:"interstitialAdFailedToShow" };
+    const terminar = r => { if (fin) return; fin = true; hs.forEach(h => { try { h.remove(); } catch (e) {} }); if (premio) { ADS.premioListo = false; cargarPremio(); } else { ADS.corteListo = false; cargarCorte(); } ok(r); };
+    try {
+      hs.push(await M.addListener(ev.cierre, () => terminar({ shown:true, rewarded:dado })));
+      hs.push(await M.addListener(ev.fallo, () => terminar(null)));
+      if (premio) {
+        hs.push(await M.addListener("onRewardedVideoAdReward", () => { dado = true; }));
+        if (!ADS.premioListo) await M.prepareRewardVideoAd({ adId:ADMOB.premio });
+        M.showRewardVideoAd().then(() => { dado = true; }).catch(() => terminar(null));
+      } else {
+        // si el de pantalla completa no está cargado, no se hace esperar al usuario
+        if (!ADS.corteListo) { cargarCorte(); return terminar(null); }
+        M.showInterstitial().catch(() => terminar(null));
+      }
+    } catch (e) { terminar(null); }
+    setTimeout(() => terminar(dado ? { shown:true, rewarded:true } : null), 150000);
+  });
 }
 async function iniciarPagos(){
   if (PRUEBA_PAGOS) return;
@@ -1296,8 +1334,12 @@ function gastarCredito(k){
 }
 
 // Ventana de publicidad. tipo "premio" = hay que verla entera; "corte" = se puede cerrar a los 5 s.
-// Con Unity Ads conectado se usa el anuncio real; si no, una ventana de prueba.
+// Con AdMob (Android) o Unity Ads (iPhone) se usa el anuncio real; si no, una ventana de prueba.
 // Si no hay ningún video para mostrar (pasa a veces), el premio se da igual: no es culpa del usuario.
+// ¿Toca un anuncio de pantalla completa? (no para Premium, y como mucho uno cada 3 minutos)
+const tocaCorte = () => !esPremium() && Date.now() - (E.ultAnuncio || 0) >= PAUSA_CORTE;
+// Antes de empezar algo (libro, podcast, radio o descarga): si toca, primero el anuncio y después sigue.
+function conCorte(seguir){ if (!tocaCorte()) return seguir(); verAnuncio("corte").finally(seguir); }
 function verAnuncio(tipo){
   return mostrarAnuncio(tipo).then(visto => { if (visto) { E.ultAnuncio = Date.now(); guardar(); } return visto; });
 }
@@ -1310,7 +1352,7 @@ function mostrarAnuncio(tipo){
     // Por si el anuncio nunca contesta, a los 90 s se sigue como si no hubiera habido video.
     const tope = new Promise(ok => setTimeout(() => ok(null), 90000));
     return iniciarAnuncios()
-      .then(ok => ok ? Promise.race([PLUG.UnityAds.show({ placementId:premio ? c.premio : c.corte, rewarded:premio }), tope]) : null)
+      .then(ok => ok ? (AM() ? verAdMob(premio) : Promise.race([PLUG.UnityAds.show({ placementId:premio ? c.premio : c.corte, rewarded:premio }), tope])) : null)
       .then(r => {
         if (!r || !r.shown) return volver(sinVideo());
         return volver(premio ? !!r.rewarded : true);
@@ -1429,9 +1471,12 @@ function claveProg(p){ return p.url; }
 
 // seguido = al terminar un capítulo pasa al siguiente (libros sí, podcasts no)
 function reproducir(item, pistas, i, seguido = true, desde = null){
-  P.item = corto(item); P.pistas = pistas; P.i = i; P.seguido = seguido;
-  cargarPista(desde, true);
-  abrirMini();
+  // Al empezar un libro, un podcast o una radio: anuncio antes (si pasaron 3 minutos desde el último)
+  conCorte(() => {
+    P.item = corto(item); P.pistas = pistas; P.i = i; P.seguido = seguido;
+    cargarPista(desde, true);
+    abrirMini();
+  });
 }
 function continuar(r){ reproducir(r.item, r.pistas, r.i, r.item.tipo === "libro"); }
 async function ponerFuente(p){
@@ -1564,6 +1609,11 @@ A.onerror = () => { $("full").classList.remove("cargando"); pintarPlay(); if (A.
 A.onended = () => alTerminar();
 function alTerminar(){
   guardarProgreso(true);
+  // Al terminar un capítulo o episodio: anuncio (si pasaron 3 minutos desde el último)
+  if (!finCapitulo && P.pistas[P.i] && !P.pistas[P.i].envivo) { if (tocaCorte()) { verAnuncio("corte").finally(siguePista); return; } }
+  siguePista();
+}
+function siguePista(){
   if (finCapitulo) { finCapitulo = false; sueñoMin = 0; pintarSueno(0); toast(t("buenasNoches")); return; }
   if (P.seguido && P.i < P.pistas.length - 1) irPista(1);
 }
@@ -1876,5 +1926,5 @@ AVISOS.iniciar();
 document.addEventListener("visibilitychange", () => { if (document.hidden) AVISOS.programar(); else buscarNovedades().catch(() => {}); });
 // Cobro de Apple: al abrir la app y cada vez que vuelve al frente (por si renovó o canceló).
 iniciarPagos();
-setTimeout(() => { if (!esPremium()) iniciarAnuncios(); }, 4000);
+setTimeout(() => { if (!esPremium()) iniciarAnuncios(); }, AM() ? 0 : 4000);
 if (NATIVO && PLUG.App) PLUG.App.addListener("resume", () => { if (PAGOS.listo) iniciarPagos(); });
